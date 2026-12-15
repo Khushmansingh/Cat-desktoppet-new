@@ -28,8 +28,11 @@ use window::{
     set_window_visible, to_wide_null, WindowEvent,
 };
 use windows::core::PCWSTR;
-use windows::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, HWND, WAIT_TIMEOUT};
-use windows::Win32::System::Threading::CreateMutexW;
+use windows::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, HWND, INFINITE};
+use windows::Win32::System::Threading::{
+    CreateMutexW, CreateWaitableTimerExW, SetWaitableTimer,
+    CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS,
+};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     RegisterHotKey, UnregisterHotKey, HOT_KEY_MODIFIERS, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT,
     MOD_SHIFT, MOD_WIN,
@@ -125,17 +128,26 @@ fn main() {
         let _ = RegisterHotKey(hwnd, HOTKEY_ID, hk_mods, hk_vk);
     }
 
-    // 6. Initialize sensor & brain
+    // 6. Initialize sensor, brain & high-resolution waitable timer (1ms precision on Win10/11)
     let mut sensor = ContextSensor::new();
     let mut brain = CatBrain::new(initial_size as i32);
     let mut last_tick = Instant::now();
     let mut was_visible = true;
     let mut system_suspended = false;
+    let hi_res_timer = unsafe {
+        CreateWaitableTimerExW(
+            None,
+            None,
+            CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
+            TIMER_ALL_ACCESS.0,
+        )
+        .ok()
+    };
 
     // 7. Adaptive event-driven message loop (no busy loop)
     'main_loop: loop {
         let now = Instant::now();
-        let dt = (now - last_tick).as_secs_f32().clamp(0.001, 0.25);
+        let dt = (now - last_tick).as_secs_f32().clamp(0.001, 0.05);
         last_tick = now;
 
         // Drain Win32 messages
@@ -287,12 +299,12 @@ fn main() {
             );
         }
 
-        // Adaptive sleep/wait:
+        // Adaptive sleep/wait using high-res waitable timer for exact frame pacing:
         // - INFINITE when manually paused/hidden/DND/suspended (wakes on tray/hotkey/OS event)
         // - 1000 ms when auto-hidden for fullscreen or deeply asleep (~0% CPU)
-        // - 16-230 ms when actively animating
+        // - 16-80 ms when actively animating
         let wait_ms = if brain.hidden_by_user || brain.paused || cfg.do_not_disturb || system_suspended {
-            windows::Win32::System::Threading::INFINITE
+            INFINITE
         } else if !should_show {
             1000
         } else {
@@ -302,15 +314,26 @@ fn main() {
         };
 
         unsafe {
-            let res = MsgWaitForMultipleObjects(None, false, wait_ms, QS_ALLINPUT);
-            if res == WAIT_TIMEOUT {
-                continue;
+            if wait_ms == INFINITE {
+                let _ = MsgWaitForMultipleObjects(None, false, INFINITE, QS_ALLINPUT);
+            } else if let Some(timer) = hi_res_timer {
+                let due_100ns = -(wait_ms as i64 * 10_000);
+                let _ = SetWaitableTimer(timer, &due_100ns, 0, None, None, false);
+                let handles = [timer];
+                let _ = MsgWaitForMultipleObjects(Some(&handles), false, INFINITE, QS_ALLINPUT);
+            } else {
+                let _ = MsgWaitForMultipleObjects(None, false, wait_ms, QS_ALLINPUT);
             }
         }
     }
 
     // Cleanup
     drop(tray.take());
+    if let Some(timer) = hi_res_timer {
+        unsafe {
+            let _ = CloseHandle(timer);
+        }
+    }
     unsafe {
         let _ = UnregisterHotKey(hwnd, HOTKEY_ID);
         let _ = DestroyWindow(hwnd);

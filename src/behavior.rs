@@ -420,16 +420,17 @@ impl CatBrain {
             }
         }
 
-        // Handle movement toward target
+        // Handle movement toward target with smooth velocity easing
         if let Some(tx) = self.target_x {
             let ty = self.target_y.unwrap_or(floor_y);
             let dx = tx - self.x;
             let dy = ty - self.y;
             let dist = (dx * dx + dy * dy).sqrt();
 
-            if dist < 14.0 {
+            if dist < 10.0 {
                 self.target_x = None;
                 self.target_y = None;
+                self.vx = 0.0;
                 if self.chasing_cursor {
                     self.chasing_cursor = false;
                     self.transition_to(CatState::Play, 1.8);
@@ -438,20 +439,37 @@ impl CatBrain {
                 }
             } else {
                 self.flip_x = dx < -1.0;
-                let speed = if self.state == CatState::Run {
-                    240.0 * cfg.chase_sensitivity.clamp(0.4, 2.0)
+                let max_speed = if self.state == CatState::Run {
+                    260.0 * cfg.chase_sensitivity.clamp(0.4, 2.0)
                 } else {
-                    95.0
+                    115.0
                 };
-                self.x += (dx / dist) * speed * dt;
-                self.y += (dy / dist) * speed * dt;
-                if !self.chasing_cursor {
+                // Ease down smoothly as the cat approaches the target
+                let slow_factor = (dist / 45.0).clamp(0.35, 1.0);
+                let desired_vx = (dx / dist) * max_speed * slow_factor;
+                let desired_vy = if self.chasing_cursor {
+                    (dy / dist) * max_speed * slow_factor
+                } else {
+                    0.0
+                };
+                let accel = (12.0 * dt).min(1.0);
+                self.vx += (desired_vx - self.vx) * accel;
+                self.vy = if self.chasing_cursor {
+                    self.vy + (desired_vy - self.vy) * accel
+                } else {
+                    0.0
+                };
+                self.x += self.vx * dt;
+                if self.chasing_cursor {
+                    self.y += self.vy * dt;
+                } else {
                     self.y = floor_y;
                 }
                 self.clamp_to_monitors(win_size);
             }
         } else {
-            // Keep resting on floor
+            // Keep resting on floor and damp residual horizontal velocity
+            self.vx = 0.0;
             self.y = floor_y;
         }
 
@@ -608,11 +626,11 @@ impl CatBrain {
             return None;
         }
         let base_ms = if self.state == CatState::Dragged || self.state.is_moving() {
-            12 // ~60 FPS smooth window motion on standard Windows timer tick
+            16 // Exact 60 FPS via high-resolution waitable timer
         } else if matches!(self.state, CatState::Idle | CatState::Sit | CatState::Sleep) {
-            100 // ~10 FPS for slow idle/sit/sleep clips
+            80 // ~12.5 FPS for calm idle/sit/sleep clips
         } else {
-            33 // ~30 FPS so 7-10 FPS action clips never skip or stutter
+            25 // 40 FPS so 8-14 FPS action clips play with zero stutter
         };
         if on_battery && battery_saver && self.state != CatState::Dragged {
             Some((base_ms as f32 * 1.45) as u32)

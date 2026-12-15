@@ -9,7 +9,9 @@ use windows::Win32::Graphics::Gdi::{
     AC_SRC_ALPHA, AC_SRC_OVER, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION, DIB_RGB_COLORS,
     HBITMAP, HDC, HGDIOBJ,
 };
-use windows::Win32::UI::WindowsAndMessaging::{UpdateLayeredWindow, ULW_ALPHA};
+use windows::Win32::UI::WindowsAndMessaging::{
+    SetWindowPos, UpdateLayeredWindow, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, ULW_ALPHA,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Overlay {
@@ -156,6 +158,20 @@ impl Renderer {
         }
 
         unsafe {
+            if !needs_blit && needs_move && self.win_size == target_size {
+                let _ = SetWindowPos(
+                    hwnd,
+                    HWND::default(),
+                    x,
+                    y,
+                    0,
+                    0,
+                    SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOZORDER,
+                );
+                self.last_pos = Some((x, y));
+                return;
+            }
+
             let screen_dc = GetDC(HWND::default());
             if self.ensure_dib_size(screen_dc, target_size).is_err() {
                 ReleaseDC(HWND::default(), screen_dc);
@@ -185,8 +201,8 @@ impl Renderer {
                 screen_dc,
                 Some(&pt_dst),
                 Some(&size),
-                if needs_blit { self.mem_dc } else { HDC::default() },
-                if needs_blit { Some(&pt_src) } else { None },
+                self.mem_dc,
+                Some(&pt_src),
                 COLORREF(0),
                 Some(&blend),
                 ULW_ALPHA,
@@ -232,43 +248,53 @@ impl Renderer {
                 }
             }
         } else {
-            // Bilinear scaling on premultiplied BGRA
+            // Fast fixed-point (8-bit fraction) bilinear scaling on premultiplied BGRA
             let scale_x = sw as f32 / dw as f32;
             let scale_y = sh as f32 / dh as f32;
 
-            for dy in 0..dh {
+            let mut x_map = [(0usize, 0usize, 256u32, 0u32); 384];
+            for dx in 0..dw as usize {
+                let logical_dx = if flip_x { dw as usize - 1 - dx } else { dx };
+                let fx =
+                    ((logical_dx as f32 + 0.5) * scale_x - 0.5).clamp(0.0, (sw - 1) as f32);
+                let x0 = fx.floor() as usize;
+                let x1 = (x0 + 1).min((sw - 1) as usize);
+                let wx = ((fx - x0 as f32) * 256.0).round() as u32;
+                x_map[dx] = (x0, x1, 256 - wx, wx);
+            }
+
+            let sw_u = sw as usize;
+            let dw_u = dw as usize;
+            for dy in 0..dh as usize {
                 let fy = ((dy as f32 + 0.5) * scale_y - 0.5).clamp(0.0, (sh - 1) as f32);
-                let y0 = fy.floor() as i32;
-                let y1 = (y0 + 1).min(sh - 1);
-                let wy = fy - y0 as f32;
-                let wy_inv = 1.0 - wy;
+                let y0 = fy.floor() as usize;
+                let y1 = (y0 + 1).min((sh - 1) as usize);
+                let wy = ((fy - y0 as f32) * 256.0).round() as u32;
+                let wy_inv = 256 - wy;
 
-                for dx in 0..dw {
-                    let logical_dx = if flip_x { dw - 1 - dx } else { dx };
-                    let fx =
-                        ((logical_dx as f32 + 0.5) * scale_x - 0.5).clamp(0.0, (sw - 1) as f32);
-                    let x0 = fx.floor() as i32;
-                    let x1 = (x0 + 1).min(sw - 1);
-                    let wx = fx - x0 as f32;
-                    let wx_inv = 1.0 - wx;
+                let row0 = y0 * sw_u;
+                let row1 = y1 * sw_u;
+                let dst_row = dy * dw_u;
 
-                    let i00 = ((y0 * sw + x0) * 4) as usize;
-                    let i10 = ((y0 * sw + x1) * 4) as usize;
-                    let i01 = ((y1 * sw + x0) * 4) as usize;
-                    let i11 = ((y1 * sw + x1) * 4) as usize;
+                for dx in 0..dw_u {
+                    let (x0, x1, wx_inv, wx) = x_map[dx];
+                    let i00 = (row0 + x0) * 4;
+                    let i10 = (row0 + x1) * 4;
+                    let i01 = (row1 + x0) * 4;
+                    let i11 = (row1 + x1) * 4;
 
                     let w00 = wx_inv * wy_inv;
                     let w10 = wx * wy_inv;
                     let w01 = wx_inv * wy;
                     let w11 = wx * wy;
 
-                    let di = ((dy * dw + dx) * 4) as usize;
+                    let di = (dst_row + dx) * 4;
                     for c in 0..4 {
-                        let v = src[i00 + c] as f32 * w00
-                            + src[i10 + c] as f32 * w10
-                            + src[i01 + c] as f32 * w01
-                            + src[i11 + c] as f32 * w11;
-                        dst[di + c] = v.round().clamp(0.0, 255.0) as u8;
+                        let sum = src[i00 + c] as u32 * w00
+                            + src[i10 + c] as u32 * w10
+                            + src[i01 + c] as u32 * w01
+                            + src[i11 + c] as u32 * w11;
+                        dst[di + c] = ((sum + 32768) >> 16).min(255) as u8;
                     }
                 }
             }
