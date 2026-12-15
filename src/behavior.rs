@@ -607,12 +607,12 @@ impl CatBrain {
         if self.state == CatState::Sleep && self.sleep_settled {
             return None;
         }
-        let base_ms = if self.state == CatState::Dragged {
-            16
-        } else if self.state.is_moving() {
-            55 // ~18 FPS
+        let base_ms = if self.state == CatState::Dragged || self.state.is_moving() {
+            12 // ~60 FPS smooth window motion on standard Windows timer tick
+        } else if matches!(self.state, CatState::Idle | CatState::Sit | CatState::Sleep) {
+            100 // ~10 FPS for slow idle/sit/sleep clips
         } else {
-            160 // ~6 FPS
+            33 // ~30 FPS so 7-10 FPS action clips never skip or stutter
         };
         if on_battery && battery_saver && self.state != CatState::Dragged {
             Some((base_ms as f32 * 1.45) as u32)
