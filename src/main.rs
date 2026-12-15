@@ -28,10 +28,10 @@ use window::{
     set_window_visible, to_wide_null, WindowEvent,
 };
 use windows::core::PCWSTR;
-use windows::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, HWND, INFINITE};
+use windows::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, HWND};
 use windows::Win32::System::Threading::{
-    CreateMutexW, CreateWaitableTimerExW, SetWaitableTimer,
-    CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS,
+    CreateMutexW, CreateWaitableTimerExW, SetWaitableTimer, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
+    INFINITE, TIMER_ALL_ACCESS,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     RegisterHotKey, UnregisterHotKey, HOT_KEY_MODIFIERS, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT,
@@ -303,15 +303,16 @@ fn main() {
         // - INFINITE when manually paused/hidden/DND/suspended (wakes on tray/hotkey/OS event)
         // - 1000 ms when auto-hidden for fullscreen or deeply asleep (~0% CPU)
         // - 16-80 ms when actively animating
-        let wait_ms = if brain.hidden_by_user || brain.paused || cfg.do_not_disturb || system_suspended {
-            INFINITE
-        } else if !should_show {
-            1000
-        } else {
-            brain
-                .recommended_interval_ms(ctx.on_battery, cfg.battery_saver)
-                .unwrap_or(1000)
-        };
+        let wait_ms =
+            if brain.hidden_by_user || brain.paused || cfg.do_not_disturb || system_suspended {
+                INFINITE
+            } else if !should_show {
+                1000
+            } else {
+                brain
+                    .recommended_interval_ms(ctx.on_battery, cfg.battery_saver)
+                    .unwrap_or(1000)
+            };
 
         unsafe {
             if wait_ms == INFINITE {
