@@ -242,16 +242,19 @@ impl CatBrain {
     }
 
     pub fn on_double_click(&mut self, cfg: &Config) {
+        self.queue.clear();
         self.vy = -340.0;
         self.chasing_cursor = false;
         self.target_x = None;
         self.transition_to(CatState::Jump, 0.9);
+        self.player.restart(CatState::Jump.anim_name());
         if cfg.sound_enabled {
             self.play_soft_sound(true, cfg.sound_volume);
         }
     }
 
     pub fn on_drag_start(&mut self, cursor_x: i32, cursor_y: i32) {
+        self.queue.clear();
         self.drag_offset_x = cursor_x - self.x as i32;
         self.drag_offset_y = cursor_y - self.y as i32;
         self.vx = 0.0;
@@ -304,6 +307,7 @@ impl CatBrain {
     }
 
     pub fn call_to_cursor(&mut self, cursor_x: i32, cursor_y: i32, win_size: i32) {
+        self.queue.clear();
         self.hidden_by_user = false;
         self.paused = false;
         self.chasing_cursor = true;
@@ -368,8 +372,11 @@ impl CatBrain {
 
         let floor_y = self.nearest_floor_y(win_size, cfg.window_edge_walking, self_hwnd);
 
-        // Gravity & falling
-        if self.state == CatState::Falling || self.y < floor_y - 2.0 && !self.chasing_cursor {
+        // Gravity & falling (including upward jump impulse from floor)
+        if self.state == CatState::Falling
+            || (self.state == CatState::Jump && self.vy < 0.0)
+            || (self.y < floor_y - 2.0 && !self.chasing_cursor)
+        {
             self.vy += 1700.0 * dt;
             self.y += self.vy * dt;
             if self.y >= floor_y {
@@ -659,5 +666,109 @@ impl CatBrain {
                 SND_MEMORY | SND_ASYNC | SND_NODEFAULT,
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows::Win32::Foundation::{HWND, POINT};
+
+    fn test_ctx(mode: ContextMode) -> ContextSnapshot {
+        ContextSnapshot {
+            mode,
+            cursor: POINT { x: 400, y: 400 },
+            typing_fast: false,
+            on_battery: false,
+            local_hour: 14,
+        }
+    }
+
+    #[test]
+    fn single_click_pets_and_shows_heart() {
+        let mut brain = CatBrain::new(128);
+        brain.needs.affection = 50.0;
+        let cfg = Config::default();
+        brain.on_single_click(&cfg);
+        assert_eq!(brain.overlay, Overlay::Heart);
+        assert!(brain.needs.affection > 60.0);
+        assert_eq!(brain.state, CatState::Relax);
+    }
+
+    #[test]
+    fn double_click_jumps_above_floor_and_lands() {
+        let mut brain = CatBrain::new(128);
+        let cfg = Config::default();
+        let ctx = test_ctx(ContextMode::AppActive);
+        let start_y = brain.y;
+
+        brain.on_double_click(&cfg);
+        assert_eq!(brain.state, CatState::Jump);
+        assert!(brain.vy < 0.0);
+
+        let mut min_y = start_y;
+        for _ in 0..60 {
+            brain.update(0.016, &ctx, &cfg, 128, HWND::default());
+            min_y = min_y.min(brain.y);
+        }
+        assert!(min_y < start_y - 10.0, "cat should arc upward from {start_y}, min_y={min_y}");
+        assert!((brain.y - start_y).abs() < 2.0, "cat should land near {start_y}, got {}", brain.y);
+    }
+
+    #[test]
+    fn drag_and_drop_applies_gravity_and_stretches() {
+        let mut brain = CatBrain::new(128);
+        let cfg = Config::default();
+        let ctx = test_ctx(ContextMode::AppActive);
+        let floor_y = brain.y;
+
+        brain.on_drag_start(brain.x as i32 + 64, brain.y as i32 + 64);
+        assert_eq!(brain.state, CatState::Dragged);
+        brain.on_drag_move(brain.x as i32 + 64, (floor_y - 250.0) as i32 + 64);
+        assert!(brain.y < floor_y - 200.0);
+
+        brain.on_drag_end();
+        assert_eq!(brain.state, CatState::Falling);
+
+        for _ in 0..120 {
+            brain.update(0.016, &ctx, &cfg, 128, HWND::default());
+        }
+        assert!((brain.y - floor_y).abs() < 2.0);
+        assert_ne!(brain.state, CatState::Falling);
+    }
+
+    #[test]
+    fn away_mode_sleeps_and_wakes_smoothly() {
+        let mut brain = CatBrain::new(128);
+        let cfg = Config::default();
+        let away = test_ctx(ContextMode::Away);
+
+        for _ in 0..40 {
+            brain.update(0.25, &away, &cfg, 128, HWND::default());
+        }
+        assert_eq!(brain.state, CatState::Sleep);
+        assert_eq!(brain.recommended_interval_ms(false, true), None);
+
+        let active = test_ctx(ContextMode::DesktopActive);
+        brain.update(0.1, &active, &cfg, 128, HWND::default());
+        assert_eq!(brain.state, CatState::Stretch);
+        assert!(brain.recommended_interval_ms(false, true).is_some());
+    }
+
+    #[test]
+    fn feed_and_toys_trigger_expected_states() {
+        let mut brain = CatBrain::new(128);
+        let cfg = Config::default();
+        brain.feed(&cfg);
+        assert_eq!(brain.state, CatState::Eat);
+
+        brain.spawn_toy(Some(ToyKind::Ball));
+        assert_eq!(brain.state, CatState::PlayBall);
+        brain.spawn_toy(Some(ToyKind::String));
+        assert_eq!(brain.state, CatState::PlayString);
+        brain.spawn_toy(Some(ToyKind::Box));
+        assert_eq!(brain.state, CatState::PlayBox);
+        brain.spawn_toy(None);
+        assert_eq!(brain.active_toy, None);
     }
 }

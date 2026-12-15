@@ -2,10 +2,10 @@
 //! fullscreen/DND detection, and message dispatch.
 
 use windows::core::PCWSTR;
-use windows::Win32::Foundation::{BOOL, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
-    EnumDisplayMonitors, GetMonitorInfoW, MonitorFromPoint, ScreenToClient, HDC, HMONITOR,
-    MONITORINFO, MONITOR_DEFAULTTOPRIMARY,
+    GetMonitorInfoW, MonitorFromPoint, MonitorFromWindow, ScreenToClient, MONITORINFO,
+    MONITOR_DEFAULTTOPRIMARY,
 };
 use windows::Win32::UI::HiDpi::{
     GetDpiForWindow, SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
@@ -13,8 +13,8 @@ use windows::Win32::UI::HiDpi::{
 use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture};
 use windows::Win32::UI::Shell::{
     SHAppBarMessage, SHQueryUserNotificationState, ABM_GETSTATE, ABM_GETTASKBARPOS, ABS_AUTOHIDE,
-    APPBARDATA, QUNS_ACCEPTS_NOTIFICATIONS, QUNS_APP, QUNS_BUSY, QUNS_PRESENTATION_MODE,
-    QUNS_QUIET_TIME, QUNS_RUNNING_D3D_FULL_SCREEN,
+    APPBARDATA, QUNS_BUSY, QUNS_PRESENTATION_MODE, QUNS_QUIET_TIME,
+    QUNS_RUNNING_D3D_FULL_SCREEN,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, GetClassNameW, GetCursorPos, GetForegroundWindow,
@@ -43,12 +43,6 @@ pub struct TaskbarInfo {
     pub rect: RECT,
     pub edge: TaskbarEdge,
     pub auto_hide: bool,
-}
-
-#[derive(Clone, Copy, Debug)]
-pub struct MonitorRect {
-    pub bounds: RECT,
-    pub work: RECT,
 }
 
 /// Events emitted by the window procedure to the main loop / behavior engine.
@@ -174,40 +168,6 @@ pub fn get_virtual_screen_rect() -> RECT {
     }
 }
 
-/// Enumerate all connected monitors with their bounds and work areas.
-pub fn get_monitors() -> Vec<MonitorRect> {
-    unsafe extern "system" fn enum_proc(
-        hmon: HMONITOR,
-        _hdc: HDC,
-        _rect: *mut RECT,
-        data: LPARAM,
-    ) -> BOOL {
-        let list = &mut *(data.0 as *mut Vec<MonitorRect>);
-        let mut info = MONITORINFO {
-            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
-            ..Default::default()
-        };
-        if GetMonitorInfoW(hmon, &mut info).as_bool() {
-            list.push(MonitorRect {
-                bounds: info.rcMonitor,
-                work: info.rcWork,
-            });
-        }
-        BOOL(1)
-    }
-
-    let mut list = Vec::new();
-    unsafe {
-        let _ = EnumDisplayMonitors(
-            HDC::default(),
-            None,
-            Some(enum_proc),
-            LPARAM(&mut list as *mut Vec<MonitorRect> as isize),
-        );
-    }
-    list
-}
-
 /// Return the work area of the monitor containing `(x, y)`.
 pub fn monitor_work_at(x: i32, y: i32) -> RECT {
     unsafe {
@@ -267,14 +227,48 @@ pub fn get_taskbar_info() -> TaskbarInfo {
 /// Returns true if a fullscreen app/game or Windows Do Not Disturb / Quiet Time is active.
 pub fn is_fullscreen_or_dnd() -> bool {
     unsafe {
-        if let Ok(state) = SHQueryUserNotificationState() {
-            matches!(
-                state,
-                QUNS_BUSY | QUNS_RUNNING_D3D_FULL_SCREEN | QUNS_PRESENTATION_MODE | QUNS_QUIET_TIME
-            ) || (state != QUNS_ACCEPTS_NOTIFICATIONS && state != QUNS_APP)
-        } else {
-            false
+        let Ok(state) = SHQueryUserNotificationState() else {
+            return false;
+        };
+        if matches!(
+            state,
+            QUNS_RUNNING_D3D_FULL_SCREEN | QUNS_PRESENTATION_MODE | QUNS_QUIET_TIME
+        ) {
+            return true;
         }
+        if state == QUNS_BUSY {
+            // Confirm a non-shell foreground window actually covers the full monitor.
+            let fg = GetForegroundWindow();
+            if fg.0.is_null() || !IsWindowVisible(fg).as_bool() || IsIconic(fg).as_bool() {
+                return false;
+            }
+            let mut cls = [0u16; 64];
+            let len = GetClassNameW(fg, &mut cls);
+            let name = String::from_utf16_lossy(&cls[..len as usize]);
+            if matches!(
+                name.as_str(),
+                "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd"
+            ) {
+                return false;
+            }
+            let mut rc = RECT::default();
+            if GetWindowRect(fg, &mut rc).is_err() {
+                return false;
+            }
+            let hmon = MonitorFromWindow(fg, MONITOR_DEFAULTTOPRIMARY);
+            let mut mi = MONITORINFO {
+                cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+                ..Default::default()
+            };
+            if GetMonitorInfoW(hmon, &mut mi).as_bool() {
+                let m = mi.rcMonitor;
+                return rc.left <= m.left
+                    && rc.top <= m.top
+                    && rc.right >= m.right
+                    && rc.bottom >= m.bottom;
+            }
+        }
+        false
     }
 }
 

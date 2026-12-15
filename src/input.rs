@@ -19,7 +19,6 @@ pub enum ContextMode {
 pub struct ContextSnapshot {
     pub mode: ContextMode,
     pub cursor: POINT,
-    pub idle_secs: f32,
     pub typing_fast: bool,
     pub on_battery: bool,
     pub local_hour: u16,
@@ -119,7 +118,6 @@ impl ContextSensor {
         ContextSnapshot {
             mode,
             cursor,
-            idle_secs,
             typing_fast: self.typing_active_timer > 0.0,
             on_battery,
             local_hour,

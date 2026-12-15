@@ -15,7 +15,6 @@ use windows::Win32::UI::WindowsAndMessaging::{UpdateLayeredWindow, ULW_ALPHA};
 pub enum Overlay {
     None,
     Heart,
-    SleepZ,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -277,7 +276,7 @@ impl Renderer {
 
         // Optional subtle overlay (heart when petted)
         match overlay {
-            Overlay::None | Overlay::SleepZ => {}
+            Overlay::None => {}
             Overlay::Heart => {
                 self.draw_mini_heart(dst, dw, dh);
             }

@@ -3,14 +3,14 @@
 use crate::config::{is_run_at_startup_enabled, Config, PetMode, PetSize};
 use crate::window::{to_wide_null, WM_TRAY_ICON};
 use windows::core::PCWSTR;
-use windows::Win32::Foundation::HWND;
+use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::UI::Shell::{
     Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    AppendMenuW, CreateIcon, CreatePopupMenu, DestroyIcon, DestroyMenu, SetForegroundWindow,
-    TrackPopupMenu, HICON, HMENU, MF_CHECKED, MF_POPUP, MF_SEPARATOR, MF_STRING, MF_UNCHECKED,
-    TPM_BOTTOMALIGN, TPM_LEFTALIGN,
+    AppendMenuW, CreateIcon, CreatePopupMenu, DestroyIcon, DestroyMenu, PostMessageW,
+    SetForegroundWindow, TrackPopupMenu, HICON, HMENU, MF_CHECKED, MF_POPUP, MF_SEPARATOR,
+    MF_STRING, MF_UNCHECKED, TPM_BOTTOMALIGN, TPM_LEFTALIGN, WM_NULL,
 };
 
 pub const CMD_PAUSE_RESUME: u16 = 1001;
@@ -115,6 +115,7 @@ impl TrayIcon {
                 self.hwnd,
                 None,
             );
+            let _ = PostMessageW(self.hwnd, WM_NULL, WPARAM(0), LPARAM(0));
             let _ = DestroyMenu(menu);
         }
     }

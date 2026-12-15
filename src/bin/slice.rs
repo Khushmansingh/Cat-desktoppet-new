@@ -10,7 +10,7 @@
 //! BGRA), writes a visual preview `assets/atlas.png`, and generates
 //! `assets/animations.toml`.
 
-use image::{DynamicImage, GenericImageView, ImageBuffer, Rgba, RgbaImage};
+use image::{DynamicImage, ImageBuffer, Rgba, RgbaImage};
 use std::collections::VecDeque;
 use std::fs::{self, File};
 use std::io::Write;
@@ -215,6 +215,36 @@ fn remove_background_flood_fill(img: &mut RgbaImage, bg: [u8; 3]) {
     }
 }
 
+/// Find the vertical gutter X separating the left label column from the sprite grid.
+fn detect_sprite_start_x(img: &RgbaImage, start_y: u32) -> u32 {
+    let (w, h) = img.dimensions();
+    let search_lo = (w as f32 * 0.07) as usize;
+    let search_hi = (w as f32 * 0.16) as usize;
+    let mut best_gutter_end = (w as f32 * 0.12) as u32;
+    let mut best_gutter_mid = best_gutter_end;
+    let mut cur_start: Option<usize> = None;
+
+    for x in search_lo..=search_hi.min(w as usize - 1) {
+        let mut active = false;
+        for y in start_y..h {
+            if img.get_pixel(x as u32, y).0[3] > 20 {
+                active = true;
+                break;
+            }
+        }
+        if !active {
+            if cur_start.is_none() {
+                cur_start = Some(x);
+            }
+            best_gutter_end = x as u32;
+            best_gutter_mid = ((cur_start.unwrap() + x) / 2) as u32;
+        } else {
+            cur_start = None;
+        }
+    }
+    best_gutter_mid.max(search_lo as u32).min(best_gutter_end)
+}
+
 /// Detect horizontal row bands in the sprite region (ignoring the left label column).
 fn detect_rows(img: &RgbaImage, start_x: u32, start_y: u32) -> Vec<(u32, u32)> {
     let (w, h) = img.dimensions();
@@ -233,30 +263,29 @@ fn detect_rows(img: &RgbaImage, start_x: u32, start_y: u32) -> Vec<(u32, u32)> {
     let mut bands = Vec::new();
     let mut in_band = false;
     let mut band_start = 0u32;
-    let min_pixels_per_row = 6u32;
 
     for y in start_y..h {
-        let active = row_counts[y as usize] >= min_pixels_per_row;
+        let active = row_counts[y as usize] >= 1;
         if active && !in_band {
             in_band = true;
             band_start = y;
         } else if !active && in_band {
             in_band = false;
-            if y - band_start >= 18 {
-                bands.push((band_start, y - 1));
-            }
+            bands.push((band_start, y - 1));
         }
     }
-    if in_band && h - band_start >= 18 {
+    if in_band {
         bands.push((band_start, h - 1));
     }
 
-    // Merge bands that are separated by a tiny vertical gap (e.g. floating "zZ" or
-    // exclamation marks right above a cat's head).
+    // Merge only tiny floating accessory bands (e.g. "zZ" or "!") into an adjacent
+    // row within 10px, never merging two full cat rows (>= 24px tall) together.
     let mut merged: Vec<(u32, u32)> = Vec::new();
     for b in bands {
         if let Some(last) = merged.last_mut() {
-            if b.0.saturating_sub(last.1) <= 14 {
+            let last_h = last.1 - last.0 + 1;
+            let b_h = b.1 - b.0 + 1;
+            if (last_h < 24 || b_h < 24) && b.0.saturating_sub(last.1) <= 10 {
                 last.1 = b.1;
                 continue;
             }
@@ -490,13 +519,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
         remove_background_flood_fill(&mut rgba, bg);
 
-        // Skip left label column (~12.5% of width) and optional top title banner (~7.5% of height)
-        let start_x = (w as f32 * 0.12) as u32;
+        // Skip left label column (via empty vertical gutter) and optional top title banner
         let start_y = if sheet.has_title_banner {
             (h as f32 * 0.075) as u32
         } else {
             2
         };
+        let start_x = detect_sprite_start_x(&rgba, start_y);
+        println!("  Detected sprite start_x={start_x}, start_y={start_y}");
 
         let mut rows = detect_rows(&rgba, start_x, start_y);
         println!("  Detected {} row bands", rows.len());

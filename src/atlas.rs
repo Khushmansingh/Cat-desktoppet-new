@@ -4,7 +4,9 @@
 //! startup into a single contiguous premultiplied-BGRA buffer. No PNG decoder
 //! runs at runtime.
 
+#[cfg(not(feature = "embed-atlas"))]
 use std::fs;
+#[cfg(not(feature = "embed-atlas"))]
 use std::path::Path;
 
 pub struct Atlas {
@@ -112,5 +114,46 @@ impl Atlas {
         let stride = (self.frame_w * self.frame_h * 4) as usize;
         let start = idx * stride;
         &self.data[start..start + stride]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::animation::AnimationSet;
+
+    #[test]
+    fn embedded_atlas_and_all_16_animations_are_valid() {
+        let atlas = Atlas::load().expect("atlas should load");
+        assert_eq!(atlas.frame_w, 128);
+        assert_eq!(atlas.frame_h, 128);
+        assert_eq!(atlas.frame_count, 113);
+
+        let anims = AnimationSet::load();
+        let expected = [
+            "idle_blink",
+            "walk",
+            "run",
+            "sit",
+            "sleep",
+            "jump",
+            "play",
+            "stretch",
+            "eat",
+            "drink",
+            "play_ball",
+            "play_string",
+            "play_box",
+            "self_play",
+            "groom",
+            "relax",
+        ];
+        for name in expected {
+            let clip = anims.get(name);
+            assert!(!clip.frames.is_empty(), "{name} should have frames");
+            for &idx in &clip.frames {
+                assert!(idx < atlas.frame_count, "{name} frame {idx} out of bounds");
+            }
+        }
     }
 }

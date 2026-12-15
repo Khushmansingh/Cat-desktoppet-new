@@ -289,10 +289,12 @@ fn main() {
 
         // Adaptive sleep/wait:
         // - INFINITE when manually paused/hidden/DND/suspended (wakes on tray/hotkey/OS event)
-        // - 1000 ms when deeply asleep (checks once/sec if user returned, ~0% CPU)
+        // - 1000 ms when auto-hidden for fullscreen or deeply asleep (~0% CPU)
         // - 16-230 ms when actively animating
-        let wait_ms = if !should_show || brain.paused {
+        let wait_ms = if brain.hidden_by_user || brain.paused || cfg.do_not_disturb || system_suspended {
             windows::Win32::System::Threading::INFINITE
+        } else if !should_show {
+            1000
         } else {
             brain
                 .recommended_interval_ms(ctx.on_battery, cfg.battery_saver)
@@ -301,7 +303,7 @@ fn main() {
 
         unsafe {
             let res = MsgWaitForMultipleObjects(None, false, wait_ms, QS_ALLINPUT);
-            if res == WAIT_TIMEOUT.0 {
+            if res == WAIT_TIMEOUT {
                 continue;
             }
         }

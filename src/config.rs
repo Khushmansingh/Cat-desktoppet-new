@@ -202,6 +202,7 @@ pub fn set_run_at_startup(enable: bool) -> Result<(), String> {
             KEY_WRITE,
             &mut hkey,
         )
+        .ok()
         .map_err(|e| format!("RegOpenKeyExW failed: {e}"))?;
 
         let res = if enable {
@@ -213,6 +214,7 @@ pub fn set_run_at_startup(enable: bool) -> Result<(), String> {
                 wide.len() * std::mem::size_of::<u16>(),
             );
             RegSetValueExW(hkey, PCWSTR(val_name.as_ptr()), 0, REG_SZ, Some(bytes))
+                .ok()
                 .map_err(|e| format!("RegSetValueExW failed: {e}"))
         } else {
             let _ = RegDeleteValueW(hkey, PCWSTR(val_name.as_ptr()));
